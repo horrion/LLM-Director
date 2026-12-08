@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       # Optional Developer ID signing + notarization. Without these secrets the app is
