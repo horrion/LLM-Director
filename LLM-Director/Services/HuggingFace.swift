@@ -211,35 +211,90 @@ nonisolated struct HFError: LocalizedError, Sendable {
     var errorDescription: String? { message }
 }
 
+// MARK: Account
+
+/// The signed-in Hugging Face account, from `GET /api/whoami-v2`.
+nonisolated struct HFAccount: Sendable, Equatable {
+    var name: String
+    var fullName: String?
+    var tokenName: String?
+    var tokenRole: String?   // "read", "write" or "fineGrained"
+}
+
+extension HuggingFaceClient {
+    /// Page where users create an access token (read access is enough for downloads).
+    static let newTokenURL = URL(string: "https://huggingface.co/settings/tokens/new?tokenType=read&description=LLM%20Director")!
+
+    /// Checks a token (or the active one when nil) and returns the account it belongs to.
+    @concurrent
+    static func whoami(token: String? = nil) async throws -> HFAccount {
+        guard let token = token ?? Keychain.huggingFaceToken, !token.isEmpty else {
+            throw HFError(message: "No Hugging Face token set.")
+        }
+        var req = URLRequest(url: base.appendingPathComponent("api/whoami-v2"))
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("LLM-Director/1.0", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if (response as? HTTPURLResponse)?.statusCode == 401 {
+            throw HFError(message: "Hugging Face rejected this token. Check that it was copied completely and has not been revoked.")
+        }
+        try check(response, data)
+        let json = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let access = (json["auth"] as? [String: Any])?["accessToken"] as? [String: Any]
+        return HFAccount(name: json["name"] as? String ?? "unknown",
+                         fullName: json["fullname"] as? String,
+                         tokenName: access?["displayName"] as? String,
+                         tokenRole: access?["role"] as? String)
+    }
+}
+
 // MARK: Keychain (Hugging Face token)
 
+/// Where the active Hugging Face token comes from, in priority order.
+nonisolated enum TokenSource: String, Sendable {
+    case environment = "HF_TOKEN environment variable"
+    case keychain = "LLM Director (Keychain)"
+    case hfCLI = "hf auth login (~/.cache/huggingface/token)"
+}
+
 nonisolated enum Keychain {
-    private static let service = "LLM-Director"
+    private static let service = "io.github.horrion.LLMDirector"
     private static let account = "huggingface-token"
 
-    static var huggingFaceToken: String? {
-        get {
-            if let env = ProcessInfo.processInfo.environment["HF_TOKEN"], !env.isEmpty { return env }
-            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                        kSecAttrService as String: service,
-                                        kSecAttrAccount as String: account,
-                                        kSecReturnData as String: true,
-                                        kSecMatchLimit as String: kSecMatchLimitOne]
-            var item: CFTypeRef?
-            if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data {
-                return String(data: data, encoding: .utf8)
-            }
-            // Fall back to the token written by `hf auth login` / `huggingface-cli login`.
-            let file = ModelScanner.huggingFaceHub.deletingLastPathComponent().appendingPathComponent("token")
-            return (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+    static var hfCLITokenFile: URL {
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["HF_TOKEN_PATH"] { return URL(fileURLWithPath: path) }
+        let home = env["HF_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface")
+        return home.appendingPathComponent("token")
     }
 
-    static func storedTokenInKeychain() -> Bool {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service, kSecAttrAccount as String: account]
-        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    /// The token used for requests, with its source.
+    static var activeToken: (token: String, source: TokenSource)? {
+        if let env = ProcessInfo.processInfo.environment["HF_TOKEN"], !env.isEmpty { return (env, .environment) }
+        if let stored = keychainToken { return (stored, .keychain) }
+        if let file = try? String(contentsOf: hfCLITokenFile, encoding: .utf8) {
+            let trimmed = file.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return (trimmed, .hfCLI) }
+        }
+        return nil
     }
+
+    static var huggingFaceToken: String? { activeToken?.token }
+
+    private static var keychainToken: String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account,
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        let value = String(data: data, encoding: .utf8)
+        return value?.isEmpty == false ? value : nil
+    }
+
+    static func storedTokenInKeychain() -> Bool { keychainToken != nil }
 
     static func setHuggingFaceToken(_ token: String?) {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -248,6 +303,7 @@ nonisolated enum Keychain {
         guard let token, !token.isEmpty else { return }
         var add = base
         add[kSecValueData as String] = Data(token.utf8)
+        add[kSecAttrLabel as String] = "LLM Director – Hugging Face token"
         SecItemAdd(add as CFDictionary, nil)
     }
 }

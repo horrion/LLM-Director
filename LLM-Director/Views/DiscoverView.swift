@@ -54,6 +54,7 @@ struct DiscoverView: View {
             .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Discover")
+        .toolbar { ToolbarItem { HFAccountButton() } }
         .onChange(of: filter) { Task { await runSearch() } }
         .onChange(of: sort) { Task { await runSearch() } }
         .task { if results.isEmpty { await runSearch() } }

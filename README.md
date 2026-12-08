@@ -1,6 +1,23 @@
 # LLM Director
 
+[![CI](https://github.com/horrion/LLM-Director/actions/workflows/ci.yml/badge.svg)](https://github.com/horrion/LLM-Director/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/horrion/LLM-Director?include_prereleases)](https://github.com/horrion/LLM-Director/releases/latest)
+
 A native macOS (SwiftUI) app for finding, downloading, organizing and running local AI models on all the inference engines installed on your Mac. Any model you run becomes an OpenAI-compatible API server that OpenCode and similar apps can use.
+
+## Install
+
+1. Download **LLM-Director-x.y.z.dmg** from the [latest release](https://github.com/horrion/LLM-Director/releases/latest).
+2. Open it and drag **LLM Director** to Applications.
+3. Requires macOS 26 or later. It runs on Apple silicon and Intel, but the MLX engines need Apple silicon.
+
+If a release isn't notarized yet, macOS blocks the first launch. Open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/LLM-Director.app
+```
+
+LLM Director does not bundle any engine. Install the ones you want (`brew install llama.cpp ollama`, `pip install mlx-lm mlx-vlm`, LM Studio, …). The **Engines** screen shows what it found and the install command for anything missing.
 
 ## What it answers
 
@@ -25,7 +42,19 @@ A native macOS (SwiftUI) app for finding, downloading, organizing and running lo
 
 Search locations: your login-shell PATH, Homebrew, `~/.local/bin` (uv / pipx), conda/miniforge base and envs, common virtualenv folders, `~/.lmstudio/bin`, and app bundles.
 
-Downloads go straight into the standard Hugging Face cache layout (`~/.cache/huggingface/hub/models--org--name/{blobs,snapshots,refs}`). That way `mlx_lm`, `mlx_vlm`, vLLM, the `hf` CLI and llama.cpp all share the same files with no duplicates. Gated repos need a token: add one in Settings (⌘,), where it is stored in the Keychain. `HF_TOKEN` and the token saved by `hf auth login` are also used.
+## Hugging Face sign-in
+
+Public models download without an account. Gated models (Llama, Gemma, …) and private repos need a Hugging Face **access token**:
+
+1. Open **Settings → Hugging Face** (⌘, or the account button in Discover).
+2. Click **Create a token on huggingface.co** and create a *Read* token.
+3. Paste it and click **Verify & Sign In**. The app checks the token with Hugging Face (`/api/whoami-v2`), shows the account name, and saves the token in your macOS Keychain.
+
+The app also uses a token you already have, in this order: the `HF_TOKEN` environment variable, then the token saved in LLM Director, then the one from `hf auth login` (`~/.cache/huggingface/token`). For gated models you must also accept the license on the model's Hugging Face page once.
+
+## Downloads
+
+Downloads go straight into the standard Hugging Face cache layout (`~/.cache/huggingface/hub/models--org--name/{blobs,snapshots,refs}`). That way `mlx_lm`, `mlx_vlm`, vLLM, the `hf` CLI and llama.cpp all share the same files with no duplicates. 
 
 ## Connecting OpenCode
 
@@ -80,6 +109,32 @@ Tips for agentic coding:
   curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
     -d '{"model":"<model-id>","messages":[{"role":"user","content":"Hello"}]}'
   ```
+
+## Building from source
+
+Requires Xcode 27 or newer. The project uses the Xcode 27 `project.xcproj` format.
+
+```bash
+git clone https://github.com/horrion/LLM-Director.git
+cd LLM-Director
+xcodebuild -project LLM-Director.xcodeproj -scheme LLM-Director -configuration Release \
+  -derivedDataPath build CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build
+open build/Build/Products/Release/LLM-Director.app
+```
+
+Or open `LLM-Director.xcodeproj` in Xcode and press Run. To sign with your own team, choose it under Signing & Capabilities.
+
+## CI and releases
+
+- **CI** (`.github/workflows/ci.yml`) builds every push to `main` and every pull request.
+- **Release** (`.github/workflows/release.yml`) runs when you push a version tag:
+
+  ```bash
+  git tag v1.0.0 && git push origin v1.0.0
+  ```
+
+  It builds a universal Release app, packages `LLM-Director-1.0.0.dmg`, a `.zip` and `SHA256SUMS.txt`, and publishes a GitHub release. Tags with a suffix such as `v1.1.0-beta.1` are marked as pre-releases. You can also run the workflow manually from the Actions tab to build the files without publishing anything.
+- **Signing and notarization (optional):** with these repository secrets set, releases are signed with Developer ID and notarized, so users get no Gatekeeper warning: `MACOS_CERTIFICATE_P12` (base64 of the exported .p12), `MACOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_APP_PASSWORD` (an app-specific password). Without them, releases are ad-hoc signed.
 
 ## Notes
 

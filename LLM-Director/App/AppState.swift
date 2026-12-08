@@ -36,6 +36,11 @@ final class AppState {
     var isScanningModels = false
     var lastError: String?
 
+    /// Hugging Face account behind the active token (nil = not signed in or not checked yet).
+    var hfAccount: HFAccount?
+    var hfTokenSource: TokenSource?
+    var hfAccountError: String?
+
     let servers = ServerManager()
     let downloads = DownloadManager()
 
@@ -66,7 +71,8 @@ final class AppState {
     func refreshAll() async {
         async let e: Void = refreshEngines()
         async let m: Void = refreshModels()
-        _ = await (e, m)
+        async let h: Void = refreshHFAccount()
+        _ = await (e, m, h)
         await servers.refreshExternal()
     }
 
@@ -80,6 +86,33 @@ final class AppState {
         isScanningModels = true
         models = await ModelScanner.scanAll(customFolders: customFolders)
         isScanningModels = false
+    }
+
+    // MARK: Hugging Face account
+
+    func refreshHFAccount() async {
+        hfTokenSource = Keychain.activeToken?.source
+        guard hfTokenSource != nil else { hfAccount = nil; hfAccountError = nil; return }
+        do {
+            hfAccount = try await HuggingFaceClient.whoami()
+            hfAccountError = nil
+        } catch {
+            hfAccount = nil
+            hfAccountError = error.localizedDescription
+        }
+    }
+
+    /// Verifies a token with Hugging Face and stores it in the Keychain only if it works.
+    func signInToHuggingFace(token: String) async throws {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await HuggingFaceClient.whoami(token: trimmed)
+        Keychain.setHuggingFaceToken(trimmed)
+        await refreshHFAccount()
+    }
+
+    func signOutOfHuggingFace() async {
+        Keychain.setHuggingFaceToken(nil)
+        await refreshHFAccount()
     }
 
     // MARK: Engines & compatibility
