@@ -50,6 +50,13 @@ final class AppState {
     var customFolders: [URL] {
         didSet { UserDefaults.standard.set(customFolders.map(\.path), forKey: "customFolders") }
     }
+    /// Which installation to use when an engine is installed more than once (DetectedEngine.id per kind).
+    var preferredInstallation: [EngineKind: String] {
+        didSet {
+            UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: preferredInstallation.map { ($0.key.rawValue, $0.value) }),
+                                      forKey: "preferredInstallation")
+        }
+    }
     /// Remembered engine choice per model id.
     var preferredEngine: [String: EngineKind] {
         didSet {
@@ -59,10 +66,14 @@ final class AppState {
 
     init() {
         let d = UserDefaults.standard
-        favorites = Set(d.stringArray(forKey: "favorites") ?? [])
+        favorites = Set((d.stringArray(forKey: "favorites") ?? []).map(ModelScanner.migrateLegacyID))
         customFolders = (d.stringArray(forKey: "customFolders") ?? []).map { URL(fileURLWithPath: $0) }
-        preferredEngine = (d.dictionary(forKey: "preferredEngine") as? [String: String] ?? [:])
+        preferredEngine = Dictionary((d.dictionary(forKey: "preferredEngine") as? [String: String] ?? [:])
             .compactMapValues(EngineKind.init(rawValue:))
+            .map { (ModelScanner.migrateLegacyID($0.key), $0.value) }, uniquingKeysWith: { _, new in new })
+        preferredInstallation = Dictionary(uniqueKeysWithValues:
+            (d.dictionary(forKey: "preferredInstallation") as? [String: String] ?? [:])
+                .compactMap { k, v in EngineKind(rawValue: k).map { ($0, v) } })
         downloads.onJobCompleted = { [weak self] in
             Task { await self?.refreshModels() }
         }
@@ -117,8 +128,16 @@ final class AppState {
 
     // MARK: Engines & compatibility
 
-    func engine(_ kind: EngineKind) -> DetectedEngine? { engines.first { $0.kind == kind } }
+    /// The installation used for launches: the user's choice, else the first one found.
+    func engine(_ kind: EngineKind) -> DetectedEngine? {
+        let all = installations(kind)
+        return all.first { $0.id == preferredInstallation[kind] } ?? all.first
+    }
     func installations(_ kind: EngineKind) -> [DetectedEngine] { engines.filter { $0.kind == kind } }
+
+    func useInstallation(_ engine: DetectedEngine) {
+        preferredInstallation[engine.kind] = engine.id
+    }
 
     func compatibility(_ traits: ModelTraits, _ kind: EngineKind) -> Compatibility {
         CompatibilityRules.evaluate(traits, for: kind, engine: engine(kind))

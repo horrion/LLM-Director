@@ -115,7 +115,11 @@ nonisolated enum EngineDiscovery {
                     ev.append("LM Studio.app \(version ?? "") at \(app)")
                 }
             }
-            engines.append(DetectedEngine(kind: .lmStudio, executable: exe, version: version, evidence: ev))
+            let setUp = ModelScanner.lmStudioIsSetUp
+            ev.append(setUp ? "LM Studio home: \(ModelScanner.lmStudioHome.path)"
+                            : "LM Studio has not been set up yet (\(ModelScanner.lmStudioHome.path) is missing). Open LM Studio once.")
+            engines.append(DetectedEngine(kind: .lmStudio, executable: exe, version: version, evidence: ev,
+                                          flavor: setUp ? nil : "not set up — open LM Studio once"))
         }
 
         // vLLM

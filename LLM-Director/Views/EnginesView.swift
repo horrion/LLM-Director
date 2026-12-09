@@ -51,12 +51,18 @@ struct EngineCard: View {
                 if installs.isEmpty {
                     CopyableCode(text: kind.installHint, title: "Install")
                 }
-                ForEach(Array(installs.enumerated()), id: \.element.id) { index, e in
+                ForEach(installs) { e in
+                    let inUse = state.engine(kind)?.id == e.id
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text(index == 0 ? "Used for launches" : "Also found").font(.caption.bold())
+                            Text(inUse ? "Used for launches" : "Also found").font(.caption.bold())
+                                .foregroundStyle(inUse ? Color.accentColor : Color.secondary)
                             if let v = e.version { Pill(text: "v\(v)", color: .accentColor) }
                             if let f = e.flavor { Pill(text: f, color: .purple) }
+                            if !inUse {
+                                Button("Use This One") { state.useInstallation(e) }
+                                    .controlSize(.small)
+                            }
                         }
                         Text(([e.executable.path] + e.baseArguments).joined(separator: " "))
                             .font(.caption.monospaced()).textSelection(.enabled)

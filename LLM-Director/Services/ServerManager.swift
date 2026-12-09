@@ -174,6 +174,7 @@ final class ServerManager {
                 server.process = nil
                 server.healthTask?.cancel()
                 if case .stopped = server.status { return }
+                if case .failed = server.status { return }   // already explained (e.g. by the health check)
                 let tail = server.log.split(separator: "\n").suffix(4).joined(separator: "\n")
                 server.status = .failed("Exited with code \(code). \(tail)")
             }
@@ -190,11 +191,25 @@ final class ServerManager {
     private func startHealthCheck(_ server: ServerInstance, path: String = "/v1/models") {
         server.healthTask = Task { [weak server] in
             let deadline = Date().addingTimeInterval(60 * 20)
+            var consecutiveErrors = 0
             while Date() < deadline, !Task.isCancelled {
                 guard let s = server, s.isAlive else { return }
-                if await Self.probe(port: s.port, path: path, apiKey: s.settings.apiKey) {
+                let code = await Self.probeStatus(port: s.port, path: path, apiKey: s.settings.apiKey)
+                if code == 200 {
                     if case .starting = s.status { s.status = .running; s.append("\n[LLM Director] Server is ready at \(s.baseURL)\n") }
                     return
+                }
+                // 503 means "still loading" (llama.cpp); other 5xx/4xx on every probe means a broken server.
+                if let code, code != 503, code >= 400 {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 20 {
+                        s.status = .failed("The server is running but answers every request with HTTP \(code). See the log for the error; this is often a broken Python environment. If the engine is installed more than once, choose another installation on the Engines screen.")
+                        s.append("\n[LLM Director] Giving up: HTTP \(code) on \(path) for 20 s. Stopping the server.\n")
+                        s.process?.terminate()
+                        return
+                    }
+                } else {
+                    consecutiveErrors = 0
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -203,12 +218,18 @@ final class ServerManager {
 
     @concurrent
     static func probe(port: Int, path: String = "/v1/models", apiKey: String = "") async -> Bool {
+        await probeStatus(port: port, path: path, apiKey: apiKey) == 200
+    }
+
+    /// HTTP status of a GET, or nil when nothing answered.
+    @concurrent
+    static func probeStatus(port: Int, path: String = "/v1/models", apiKey: String = "") async -> Int? {
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
         req.timeoutInterval = 3
         if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
         guard let (_, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse else { return false }
-        return http.statusCode == 200
+              let http = response as? HTTPURLResponse else { return nil }
+        return http.statusCode
     }
 
     @concurrent
@@ -293,6 +314,9 @@ final class ServerManager {
 
     private func launchLMStudio(_ server: ServerInstance, model: LocalModel, engine: DetectedEngine) async throws {
         let s = server.settings
+        guard ModelScanner.lmStudioIsSetUp else {
+            throw HFError(message: "LM Studio has not been set up on this Mac yet. Open LM Studio.app once, then try again.")
+        }
         guard let key = model.lmStudioKey else { throw HFError(message: "Model is not in LM Studio's library.") }
         if !(await Self.probe(port: s.port)) {
             server.status = .starting("Starting LM Studio server…")

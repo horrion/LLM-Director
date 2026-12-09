@@ -40,6 +40,10 @@ LLM Director does not bundle any engine. Install the ones you want (`brew instal
 | LM Studio | `lms` (on PATH or bundled inside LM Studio.app) | `lms server start --port`, then `lms load <key> --identifier <id> --context-length <ctx>` |
 | vLLM (incl. vllm-metal) | `vllm` | `vllm serve <model> --served-model-name <id> --max-model-len <ctx>` |
 
+If an engine is installed more than once (say, `mlx-vlm` in both conda and a `uv` tool), the Engines screen lists every copy. Click **Use This One** to choose which copy launches. If a server starts but answers every request with an error, the app stops it after 20 seconds and points you to the log. This is usually a broken Python environment.
+
+LM Studio has to be opened once before its CLI works. The app reads LM Studio's home folder from `~/.lmstudio-home-pointer`.
+
 Search locations: your login-shell PATH, Homebrew, `~/.local/bin` (uv / pipx), conda/miniforge base and envs, common virtualenv folders, `~/.lmstudio/bin`, and app bundles.
 
 ## Hugging Face sign-in
@@ -123,6 +127,15 @@ open build/Build/Products/Release/LLM-Director.app
 ```
 
 Or open `LLM-Director.xcodeproj` in Xcode and press Run. To sign with your own team, choose it under Signing & Capabilities.
+
+## Engine integration test
+
+`scripts/integration-test.sh` downloads small models and launches each one on a real engine through the app's own code. It then sends a chat request and stops the server. It needs the engines installed locally, so it doesn't run in CI.
+
+```bash
+scripts/integration-test.sh mlx-community/Qwen3-0.6B-4bit mlxLM \
+  mlx-community/SmolVLM-256M-Instruct-bf16 mlxVLM Qwen/Qwen3-0.6B vllm
+```
 
 ## CI and releases
 

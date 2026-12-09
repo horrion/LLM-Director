@@ -16,8 +16,28 @@ nonisolated enum ModelScanner {
         return home.appendingPathComponent(".ollama/models")
     }
 
+    /// LM Studio's home folder. LM Studio records a custom location in ~/.lmstudio-home-pointer.
+    static var lmStudioHome: URL {
+        let pointer = home.appendingPathComponent(".lmstudio-home-pointer")
+        if let text = try? String(contentsOf: pointer, encoding: .utf8) {
+            let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !path.isEmpty { return URL(fileURLWithPath: (path as NSString).expandingTildeInPath) }
+        }
+        return home.appendingPathComponent(".lmstudio")
+    }
+
+    /// True once LM Studio has been opened and has created its home folder.
+    static var lmStudioIsSetUp: Bool { isDirectory(lmStudioHome) }
+
     static var lmStudioModelDirs: [URL] {
-        [home.appendingPathComponent(".lmstudio/models"), home.appendingPathComponent(".cache/lm-studio/models")]
+        var dirs = [lmStudioHome.appendingPathComponent("models"), home.appendingPathComponent(".cache/lm-studio/models")]
+        // LM Studio's "Models Directory" setting can point elsewhere.
+        if let settings = readJSON(lmStudioHome.appendingPathComponent("settings.json")),
+           let custom = settings["downloadsFolder"] as? String, !custom.isEmpty {
+            dirs.insert(URL(fileURLWithPath: (custom as NSString).expandingTildeInPath), at: 0)
+        }
+        var seen = Set<String>()
+        return dirs.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
     @concurrent
@@ -46,6 +66,7 @@ nonisolated enum ModelScanner {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let snapshot = snaps.first(where: { $0.lastPathComponent == mainRef }) ?? snaps.max { modDate($0) < modDate($1) }!
             guard var model = analyzeDirectory(snapshot, source: .huggingFaceCache, name: repoID) else { continue }
+            model.id = stableID(huggingFaceRepo: repoID)
             model.repoID = repoID
             model.containerURL = repoDir
             // Disk usage = unique blobs (snapshots are symlinks).
@@ -128,12 +149,39 @@ nonisolated enum ModelScanner {
             for repo in repos where isDirectory(repo) {
                 let key = "\(publisher.lastPathComponent)/\(repo.lastPathComponent)"
                 guard var model = analyzeDirectory(repo, source: .lmStudio, name: key) else { continue }
+                model.id = stableID(lmStudioKey: key)
                 model.lmStudioKey = key
                 model.repoID = key
                 result.append(model)
             }
         }
         return result
+    }
+
+    // MARK: Stable identifiers
+
+    /// IDs that survive new revisions and re-downloads, so favorites and engine choices stick (issue #14).
+    static func stableID(huggingFaceRepo repoID: String) -> String { "hf|\(repoID)" }
+    static func stableID(lmStudioKey key: String) -> String { "lmstudio|\(key)" }
+
+    /// Converts IDs saved by 0.1 (which contained the snapshot path) to stable IDs.
+    static func migrateLegacyID(_ id: String) -> String {
+        let parts = id.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return id }
+        let path = parts[1]
+        switch parts[0] {
+        case ModelSource.huggingFaceCache.rawValue:
+            // …/models--org--name/snapshots/<rev>
+            guard let repoDir = path.split(separator: "/").first(where: { $0.hasPrefix("models--") }) else { return id }
+            let repoID = repoDir.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/")
+            return stableID(huggingFaceRepo: repoID)
+        case ModelSource.lmStudio.rawValue:
+            let comps = path.split(separator: "/")
+            guard comps.count >= 2 else { return id }
+            return stableID(lmStudioKey: "\(comps[comps.count - 2])/\(comps[comps.count - 1])")
+        default:
+            return id
+        }
     }
 
     // MARK: Custom folders
